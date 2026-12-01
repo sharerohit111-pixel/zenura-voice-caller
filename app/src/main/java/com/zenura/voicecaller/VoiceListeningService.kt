@@ -52,7 +52,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             } else SpeechRecognizer.createSpeechRecognizer(this)
             recognizer?.setRecognitionListener(this)
-            startRecognition()
+            // Wait for TextToSpeech initialization so the confirmation is not lost.
         } else {
             speak("इस फोन में speech recognition उपलब्ध नहीं है")
             android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 2500)
@@ -109,7 +109,13 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         }
         val userName = getUserName()
         pendingCallNumber = matches.single()
-        speak("ठीक है $userName, $target को कॉल लगा रही हूँ", "zenura-call-confirmation")
+        if (readyToSpeak) {
+            speak("ठीक है $userName, $target को कॉल लगा रही हूँ", "zenura-call-confirmation")
+        } else {
+            val number = pendingCallNumber
+            pendingCallNumber = null
+            if (number != null) placeCall(number)
+        }
     }
 
     private fun extractContactName(command: String): String {
@@ -217,6 +223,9 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                 }
             })
         }
+        // Start microphone recognition only after TTS is ready; otherwise a
+        // recognized contact could be found but its spoken confirmation lost.
+        startRecognition()
     }
     /**
      * Prefer a voice explicitly identified as female by the installed TTS engine.
