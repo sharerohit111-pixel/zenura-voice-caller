@@ -176,7 +176,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                 setOf("mummy", "mammy", "mammi", "mami", "mommy", "mom", "mother", "maa", "मम्मी", "ममी", "माँ", "मां", "माता")
             "sister", "sis", "बहन", "दीदी", "दिदी", "दीदीजी" ->
                 setOf("sister", "sis", "sissy", "didi", "दीदी", "दिदी", "बहन")
-            "saumya", "souｍya", "soumy", "सौम्या", "सोम्या", "सौमिया" ->
+            "saumya", "souｍya", "soumy", "somya", "सौम्या", "सोम्या", "सौमिया" ->
                 setOf("saumya", "souｍya", "soumy", "somya", "सौम्या", "सोम्या", "सौमिया")
             else -> setOf(spokenName)
         }
@@ -184,25 +184,43 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
 
     private fun normalizeContactText(value: String): String =
         transliterateHindi(value.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), ""))
-            .replace("aa", "a").replace("ee", "i").replace("oo", "u")
+            .replace("aa", "a").replace("ee", "i").replace("oo", "u").replace("ou", "au").replace("w", "v")
 
     private fun transliterateHindi(value: String): String {
-        val map = mapOf(
+        val consonants = mapOf(
+            'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh", 'ङ' to "n",
+            'च' to "ch", 'छ' to "chh", 'ज' to "j", 'झ' to "jh", 'ञ' to "n",
+            'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh", 'ण' to "n",
+            'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n",
+            'प' to "p", 'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m",
+            'य' to "y", 'र' to "r", 'ल' to "l", 'व' to "v", 'श' to "sh",
+            'ष' to "sh", 'स' to "s", 'ह' to "h"
+        )
+        val independentVowels = mapOf(
             'अ' to "a", 'आ' to "a", 'इ' to "i", 'ई' to "i", 'उ' to "u", 'ऊ' to "u",
-            'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au", 'ा' to "a", 'ि' to "i",
-            'ी' to "i", 'ु' to "u", 'ू' to "u", 'े' to "e", 'ै' to "ai", 'ो' to "o",
-            'ौ' to "au", 'ं' to "n", 'ँ' to "n", '्' to "",
-            'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh", 'च' to "ch", 'छ' to "chh",
-            'ज' to "j", 'झ' to "jh", 'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh",
-            'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n", 'प' to "p",
-            'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m", 'य' to "y", 'र' to "r",
-            'ल' to "l", 'व' to "v", 'श' to "sh", 'ष' to "sh", 'स' to "s", 'ह' to "h"
+            'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au"
+        )
+        val vowelSigns = mapOf(
+            'ा' to "a", 'ि' to "i", 'ी' to "i", 'ु' to "u", 'ू' to "u",
+            'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au"
         )
         val out = StringBuilder()
-        value.forEach { ch ->
-            val mapped = map[ch]
-            if (mapped != null) out.append(mapped)
-            else if (ch in 'a'..'z' || ch in '0'..'9') out.append(ch)
+        var i = 0
+        while (i < value.length) {
+            val ch = value[i]
+            when {
+                consonants.containsKey(ch) -> out.append(consonants.getValue(ch)).append('a')
+                independentVowels.containsKey(ch) -> out.append(independentVowels.getValue(ch))
+                vowelSigns.containsKey(ch) -> {
+                    if (out.isNotEmpty() && out.last() == 'a') out.setLength(out.length - 1)
+                    out.append(vowelSigns.getValue(ch))
+                }
+                ch == '्' -> if (out.isNotEmpty() && out.last() == 'a') out.setLength(out.length - 1)
+                ch == 'ं' || ch == 'ँ' -> out.append('n')
+                ch == 'ः' -> out.append('h')
+                ch in 'a'..'z' || ch in '0'..'9' -> out.append(ch)
+            }
+            i++
         }
         return out.toString()
     }
