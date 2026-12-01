@@ -47,7 +47,23 @@ class MainActivity : ComponentActivity() {
         }
         layout.addView(status)
         layout.addView(TextView(this).apply {
-            text = "Assistant voice: Female preferred (यदि फोन के TTS engine में उपलब्ध हो)"
+            text = "Assistant language / सहायक की भाषा"
+            textSize = 16f
+            setPadding(0, 8, 0, 4)
+        })
+        val languageChoice = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            val hindi = RadioButton(this@MainActivity).apply { text = "हिंदी"; id = 1 }
+            val english = RadioButton(this@MainActivity).apply { text = "English"; id = 2 }
+            addView(hindi); addView(english)
+            check(if (prefs.getString("assistant_language", "hi") == "en") 2 else 1)
+            setOnCheckedChangeListener { _, checkedId ->
+                prefs.edit().putString("assistant_language", if (checkedId == 2) "en" else "hi").apply()
+            }
+        }
+        layout.addView(languageChoice)
+        layout.addView(TextView(this).apply {
+            text = "Assistant voice: फोन में उपलब्ध सबसे अच्छी गुणवत्ता वाली महिला आवाज़ को प्राथमिकता"
             textSize = 14f
             setPadding(0, 0, 0, 16)
         })
