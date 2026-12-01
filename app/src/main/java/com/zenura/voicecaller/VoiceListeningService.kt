@@ -114,13 +114,29 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
 
     private fun extractContactName(command: String): String {
         var value = command.trim()
-        value = value.replace(Regex("(?i)^(please\\s+)?(call|phone)\\s+"), "")
-        value = value.replace(Regex("(?i)\\s+(ko\\s+)?(call|phone)(\\s+(please))?\\s*(kar|karo|kar\\s+do|lagao|laga\\s+do)?$"), "")
-        value = value.replace(Regex("(?i)\\s+(please|karo|kar do|lagao|laga do)$"), "")
-        value = value.replace(Regex("(को\\s*)?(कॉल|फोन)(\\s*(कर|करो|कर दो|लगाओ|लगा दो))?$"), "")
+        value = value.replace(Regex("(?i)^(please\\s+)?(call|phone|dial)\\s+"), "")
+        value = value.replace(Regex("(?i)\\s+(please|call|phone|dial)?\\s*(karo|kar|kar do|laga do|lagao|milao)$"), "")
+        value = value.replace(Regex("(?i)\\s+(ko|ko call|ko phone)$"), "")
+        value = value.replace(Regex("(को\\s*)?(कॉल|फोन|डायल)(\\s*(कर|करो|कर दो|लगा दो|लगाओ|मिला दो))?$"), "")
         value = value.replace(Regex("\\s+"), " ").trim()
         return value
     }
+
+    private fun contactSearchTerms(spokenName: String): Set<String> {
+        val key = spokenName.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")
+        return when (key) {
+            "mummy", "mommy", "mom", "mother", "मम्मी", "ममी", "माँ", "मां", "माता" ->
+                setOf("mummy", "mommy", "mom", "mother", "maa", "ma", "मम्मी", "ममी", "माँ", "मां", "माता")
+            "sister", "sis", "बहन", "दीदी", "दिदी", "दीदीजी" ->
+                setOf("sister", "sis", "sissy", "didi", "दीदी", "दिदी", "बहन")
+            "saumya", "souｍya", "soumy", "सौम्या", "सोम्या", "सौमिया" ->
+                setOf("saumya", "souｍya", "soumy", "somya", "सौम्या", "सोम्या", "सौमिया")
+            else -> setOf(spokenName)
+        }
+    }
+
+    private fun normalizeContactText(value: String): String =
+        value.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")
 
     private fun getUserName(): String {
         return getSharedPreferences("zenura_settings", MODE_PRIVATE)
@@ -143,23 +159,26 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
 
     private fun findContactNumbers(query: String): List<String> {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyList()
+        val terms = contactSearchTerms(query).map(::normalizeContactText).filter { it.isNotBlank() }.toSet()
+        val exact = linkedSetOf<String>()
+        val partial = linkedSetOf<String>()
         val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
-        val exact = mutableListOf<String>()
-        val partial = mutableListOf<String>()
         var cursor: Cursor? = null
         try {
             cursor = contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, null, null, null)
             while (cursor?.moveToNext() == true) {
                 val name = cursor.getString(0) ?: continue
                 val number = cursor.getString(1) ?: continue
-                when {
-                    name.equals(query, ignoreCase = true) -> exact.add(number)
-                    name.contains(query, ignoreCase = true) -> partial.add(number)
-                }
+                val normalizedName = normalizeContactText(name)
+                if (normalizedName in terms) exact.add(number)
+                else if (terms.any { term -> term.length >= 3 && normalizedName.contains(term) }) partial.add(number)
             }
-        } catch (_: Exception) { } finally { cursor?.close() }
-        val selected = if (exact.isNotEmpty()) exact else partial
-        return selected.distinct()
+        } catch (_: Exception) {
+            return emptyList()
+        } finally {
+            cursor?.close()
+        }
+        return (if (exact.isNotEmpty()) exact else partial).toList()
     }
 
     override fun onError(error: Int) {
