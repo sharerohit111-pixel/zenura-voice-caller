@@ -48,9 +48,9 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         if (listeningStarted) return START_NOT_STICKY
         listeningStarted = true
         if (SpeechRecognizer.isRecognitionAvailable(this)) {
-            recognizer = if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-            } else SpeechRecognizer.createSpeechRecognizer(this)
+            // Use the system recognizer (online-capable). Forcing the on-device
+            // engine silently fails on phones without the Hindi offline pack.
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this)
             recognizer?.setRecognitionListener(this)
             // Wait for TextToSpeech initialization so the confirmation is not lost.
         } else {
@@ -68,15 +68,22 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
         try { r.startListening(intent) } catch (_: Exception) { stopSelf() }
     }
 
     override fun onResults(results: Bundle?) {
-        val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-        handlePhrase(phrase)
+        val phrases = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+        val phrase = phrases.firstOrNull { it.isNotBlank() }.orEmpty()
+        if (phrase.isBlank()) {
+            speak("मुझे आपकी आवाज़ समझ नहीं आई। कृपया फिर से Start दबाकर साफ़ बोलें।")
+        } else {
+            handlePhrase(phrase)
+        }
         // One command per tap: never restart recognition automatically.
         android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 7000)
     }
@@ -188,8 +195,19 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
     }
 
     override fun onError(error: Int) {
-        // Immediate retry causes repeated Android speech-service tones.
-        android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 300)
+        // Give a spoken, actionable reason instead of silently ending.
+        val message = when (error) {
+            SpeechRecognizer.ERROR_AUDIO -> "माइक्रोफोन में समस्या है। माइक्रोफोन अनुमति जाँचें।"
+            SpeechRecognizer.ERROR_CLIENT -> "आवाज़ पहचान सेवा बंद हो गई। फिर से Start दबाएँ।"
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "माइक्रोफोन की अनुमति नहीं मिली।"
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "इंटरनेट कनेक्शन नहीं मिल रहा। इंटरनेट चालू करके फिर कोशिश करें।"
+            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "आपकी आवाज़ नहीं समझ आई। थोड़ा पास से और साफ़ बोलें।"
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "आवाज़ पहचान सेवा व्यस्त है। कुछ देर बाद फिर कोशिश करें।"
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "हिंदी भाषा सेवा उपलब्ध नहीं है। Google Speech Services में हिंदी भाषा डाउनलोड करें।"
+            else -> "आवाज़ पहचान में समस्या आई। फिर से Start दबाएँ।"
+        }
+        speak(message)
+        android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 3500)
     }
     override fun onReadyForSpeech(params: Bundle?) {}
     override fun onBeginningOfSpeech() {}
@@ -223,9 +241,9 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                 }
             })
         }
-        // Start microphone recognition only after TTS is ready; otherwise a
-        // recognized contact could be found but its spoken confirmation lost.
-        startRecognition()
+        // Do not begin listening until TTS has initialized, so every result
+        // can receive an audible response.
+        if (readyToSpeak) startRecognition() else stopSelf()
     }
     /**
      * Prefer a voice explicitly identified as female by the installed TTS engine.
