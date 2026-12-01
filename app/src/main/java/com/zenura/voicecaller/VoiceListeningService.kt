@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -32,7 +33,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
     private var recognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
     private var readyToSpeak = false
-    private var restarting = false
+    private var listeningStarted = false
     private var pendingCallNumber: String? = null
 
     override fun onCreate() {
@@ -43,6 +44,9 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        if (listeningStarted) return START_NOT_STICKY
+        listeningStarted = true
         if (SpeechRecognizer.isRecognitionAvailable(this)) {
             recognizer = if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
@@ -51,15 +55,13 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             startRecognition()
         } else {
             speak("इस फोन में speech recognition उपलब्ध नहीं है")
-            stopSelf()
+            android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 2500)
         }
         return START_NOT_STICKY
     }
 
     private fun startRecognition() {
         val r = recognizer ?: return
-        if (restarting) return
-        restarting = true
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
@@ -69,23 +71,25 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
-        try { r.startListening(intent) } catch (_: Exception) { restarting = false }
+        try { r.startListening(intent) } catch (_: Exception) { stopSelf() }
     }
 
     override fun onResults(results: Bundle?) {
-        restarting = false
         val phrase = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
         handlePhrase(phrase)
-        android.os.Handler(mainLooper).postDelayed({ if (recognizer != null) startRecognition() }, 700)
+        // One command per tap: never restart recognition automatically.
+        android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 7000)
     }
 
     private fun handlePhrase(raw: String) {
         val text = raw.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim()
-        if (!text.contains("zenura") && !text.contains("जेनुरा")) return
+        // The user explicitly starts this one-shot foreground session by tapping Start.
         val wakeIndex = listOf(text.indexOf("zenura"), text.indexOf("जेनुरा"))
-            .filter { it >= 0 }.minOrNull() ?: return
-        val wakeWord = if (text.indexOf("zenura") == wakeIndex) "zenura" else "जेनुरा"
-        val command = text.substring(wakeIndex + wakeWord.length).trim()
+            .filter { it >= 0 }.minOrNull()
+        val command = if (wakeIndex != null) {
+            val wakeWord = if (text.indexOf("zenura") == wakeIndex) "zenura" else "जेनुरा"
+            text.substring(wakeIndex + wakeWord.length).trim()
+        } else text
         if (command.isBlank()) { speak("जी, बताइए किसे कॉल करना है"); return }
         if (listOf("hang up", "call cut", "कॉल काट", "फोन काट", "कॉल बंद").any { command.contains(it) }) {
             speak("कॉल काटने का आदेश इस संस्करण में उपलब्ध नहीं है")
@@ -159,12 +163,10 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
     }
 
     override fun onError(error: Int) {
-        restarting = false
-        if (recognizer != null && error != SpeechRecognizer.ERROR_CLIENT) {
-            android.os.Handler(mainLooper).postDelayed({ startRecognition() }, 1200)
-        }
+        // Immediate retry causes repeated Android speech-service tones.
+        android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 300)
     }
-    override fun onReadyForSpeech(params: Bundle?) { restarting = false }
+    override fun onReadyForSpeech(params: Bundle?) {}
     override fun onBeginningOfSpeech() {}
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}
@@ -183,6 +185,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                         val number = pendingCallNumber
                         pendingCallNumber = null
                         if (number != null) placeCall(number)
+                        android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 1200)
                     }
                 }
                 @Deprecated("Deprecated in Java")
@@ -190,6 +193,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                     if (utteranceId == "zenura-call-confirmation") {
                         pendingCallNumber?.let { placeCall(it) }
                         pendingCallNumber = null
+                        android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 1200)
                     }
                 }
             })
@@ -234,16 +238,39 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
 
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel("zenura_voice", "ZENURA Voice Listening", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel("zenura_voice", "ZENURA Voice Listening", NotificationManager.IMPORTANCE_LOW).apply {
+                setSound(null, null)
+                enableVibration(false)
+            }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
-    private fun buildNotification(): Notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        Notification.Builder(this, "zenura_voice").setContentTitle("ZENURA is listening")
-            .setContentText("कहें: ZENURA, Ramesh ko call karo").setSmallIcon(android.R.drawable.ic_btn_speak_now).setOngoing(true).build()
-    } else {
-        @Suppress("DEPRECATION")
-        Notification.Builder(this).setContentTitle("ZENURA is listening").setContentText("Voice listening चालू है")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now).setOngoing(true).build()
+    private fun buildNotification(): Notification {
+        val stopIntent = Intent(this, VoiceListeningService::class.java).setAction(ACTION_STOP)
+        val stopPendingIntent = PendingIntent.getService(
+            this, 42, stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, "zenura_voice")
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder.setContentTitle("ZENURA voice session")
+            .setContentText("एक आदेश सुन रही है")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .addAction(android.R.drawable.ic_media_pause, "STOP", stopPendingIntent)
+            .build()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    companion object {
+        const val ACTION_STOP = "com.zenura.voicecaller.ACTION_STOP"
     }
 }
