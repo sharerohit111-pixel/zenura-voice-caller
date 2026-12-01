@@ -104,9 +104,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             speak("कॉल काटने का आदेश अभी इस संस्करण में उपलब्ध नहीं है")
             return
         }
-        val matched = targets.firstNotNullOfOrNull { target ->
-            findContactNumbers(target).takeIf { it.isNotEmpty() }?.let { it }
-        }
+        val matched = targets.firstNotNullOfOrNull { target -> findContactMatch(target) }
         if (matched == null) {
             val message = if (getAssistantLanguage() == "en") {
                 "Sorry Rohit, I couldn't find that name in your contacts. Please say the contact name again."
@@ -116,12 +114,8 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             speak(message)
             return
         }
-        if (matched.size > 1) {
-            speak(if (getAssistantLanguage() == "en") "I found more than one contact. Please say the full name." else "जी रोहित, इस नाम के कई नंबर मिले। कृपया पूरा नाम बोलें।")
-            return
-        }
-        pendingCallNumber = matched.single()
-        val contactName = findContactNameForNumber(matched.single()) ?: targets.first()
+        val (contactName, selectedNumber) = matched
+        pendingCallNumber = selectedNumber
         val userName = getUserName()
         val confirmation = if (getAssistantLanguage() == "en") {
             "Okay $userName, calling $contactName now."
@@ -215,31 +209,65 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         }
     }
 
-    private fun findContactNumbers(query: String): List<String> {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyList()
-        val terms = contactSearchTerms(query).map(::normalizeContactText).filter { it.isNotBlank() }.toSet()
-        val exact = linkedSetOf<String>()
-        val partial = linkedSetOf<String>()
-        val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
+    /**
+     * Resolve a spoken name to one contact record, not one phone-row.
+     * A person may have several numbers; that must not be mistaken for
+     * several people. Prefer the contact's primary mobile number.
+     */
+    private fun findContactMatch(query: String): Pair<String, String>? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+        val terms = contactSearchTerms(query).map(::normalizeContactText).filter { it.length >= 2 }.toSet()
+        if (terms.isEmpty()) return null
+
+        data class PhoneRow(
+            val contactId: String,
+            val name: String,
+            val number: String,
+            val isPrimary: Boolean,
+            val type: Int
+        )
+        val exactRows = mutableListOf<PhoneRow>()
+        val partialRows = mutableListOf<PhoneRow>()
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.IS_PRIMARY,
+            ContactsContract.CommonDataKinds.Phone.TYPE
+        )
         var cursor: Cursor? = null
         try {
             cursor = contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, null, null, null)
             while (cursor?.moveToNext() == true) {
-                val name = cursor.getString(0) ?: continue
-                val number = cursor.getString(1) ?: continue
-                val normalizedName = normalizeContactText(name)
-                if (normalizedName in terms) exact.add(number)
-                else if (terms.any { term -> term.length >= 3 &&
-                    (normalizedName.contains(term) || term.contains(normalizedName) ||
-                     editDistance(normalizedName, term) <= if (minOf(normalizedName.length, term.length) >= 7) 2 else 1)
-                }) partial.add(number)
+                val id = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: continue
+                val number = cursor.getString(2) ?: continue
+                val normalized = normalizeContactText(name)
+                if (normalized.isBlank()) continue
+                val row = PhoneRow(id, name, number, cursor.getInt(3) == 1, cursor.getInt(4))
+                val isExact = normalized in terms
+                val isPartial = terms.any { term ->
+                    normalized.contains(term) ||
+                        (term.length >= 5 && normalized.length >= 5 &&
+                            editDistance(normalized, term) <= if (minOf(normalized.length, term.length) >= 8) 2 else 1)
+                }
+                if (isExact) exactRows.add(row) else if (isPartial) partialRows.add(row)
             }
         } catch (_: Exception) {
-            return emptyList()
+            return null
         } finally {
             cursor?.close()
         }
-        return (if (exact.isNotEmpty()) exact else partial).toList()
+
+        val candidates = if (exactRows.isNotEmpty()) exactRows else partialRows
+        val byPerson = candidates.groupBy { it.contactId }
+        if (byPerson.size != 1) return null
+        val rows = byPerson.values.first()
+        val chosen = rows.sortedWith(
+            compareByDescending<PhoneRow> { it.isPrimary }
+                .thenByDescending { it.type == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE }
+        ).first()
+        return chosen.name to chosen.number
     }
 
     private fun editDistance(a: String, b: String): Int {
