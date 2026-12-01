@@ -47,7 +47,7 @@ class MainActivity : ComponentActivity() {
         }
         layout.addView(status)
         layout.addView(TextView(this).apply {
-            text = "Assistant language / सहायक की भाषा"
+            text = "Assistant reply language / जवाब की भाषा"
             textSize = 16f
             setPadding(0, 8, 0, 4)
         })
@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
         }
         layout.addView(languageChoice)
         layout.addView(TextView(this).apply {
-            text = "Assistant voice: फोन में उपलब्ध सबसे अच्छी गुणवत्ता वाली महिला आवाज़ को प्राथमिकता"
+            text = "आप हिंदी या English में बोल सकते हैं। चुनी हुई भाषा में जवाब मिलेगा।\nVoice: फोन में उपलब्ध बेहतर महिला आवाज़ को प्राथमिकता"
             textSize = 14f
             setPadding(0, 0, 0, 16)
         })
