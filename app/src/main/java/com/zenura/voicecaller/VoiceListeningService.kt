@@ -64,13 +64,12 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         val r = recognizer ?: return
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
+            val language = getAssistantLanguage()
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (language == "en") "en-IN" else "hi-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (language == "en") "en-IN" else "hi-IN")
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "hi-IN")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
         }
         try { r.startListening(intent) } catch (_: Exception) { stopSelf() }
@@ -109,15 +108,27 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             findContactNumbers(target).takeIf { it.isNotEmpty() }?.let { it }
         }
         if (matched == null) {
-            speak("माफ़ कीजिए रोहित, बोला गया नाम आपके संपर्कों में नहीं मिला। संपर्क में नाम जिस तरह लिखा है, उसी तरह बोलकर फिर कोशिश करें।")
+            val message = if (getAssistantLanguage() == "en") {
+                "Sorry Rohit, I couldn't find that name in your contacts. Please say the contact name again."
+            } else {
+                "माफ़ कीजिए रोहित, बोला गया नाम आपके संपर्कों में नहीं मिला। कृपया नाम दोबारा बोलें।"
+            }
+            speak(message)
             return
         }
         if (matched.size > 1) {
-            speak("जी रोहित, इस नाम के कई नंबर मिले। कृपया पूरा नाम बोलें।")
+            speak(if (getAssistantLanguage() == "en") "I found more than one contact. Please say the full name." else "जी रोहित, इस नाम के कई नंबर मिले। कृपया पूरा नाम बोलें।")
             return
         }
         pendingCallNumber = matched.single()
-        speak("ठीक है रोहित, कॉल लगा रही हूँ।", "zenura-call-confirmation")
+        val contactName = findContactNameForNumber(matched.single()) ?: targets.first()
+        val userName = getUserName()
+        val confirmation = if (getAssistantLanguage() == "en") {
+            "Okay $userName, calling $contactName now."
+        } else {
+            "ठीक है $userName, $contactName को कॉल लगा रही हूँ।"
+        }
+        speak(confirmation, "zenura-call-confirmation")
     }
 
     private fun extractContactName(command: String): String {
@@ -166,6 +177,23 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             else if (ch in 'a'..'z' || ch in '0'..'9') out.append(ch)
         }
         return out.toString()
+    }
+
+    private fun getAssistantLanguage(): String =
+        getSharedPreferences("zenura_settings", MODE_PRIVATE).getString("assistant_language", "hi") ?: "hi"
+
+    private fun findContactNameForNumber(number: String): String? {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+        val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
+        var cursor: Cursor? = null
+        return try {
+            cursor = contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, null, null, null)
+            var found: String? = null
+            while (cursor?.moveToNext() == true) {
+                if (cursor.getString(1) == number) { found = cursor.getString(0); break }
+            }
+            found
+        } catch (_: Exception) { null } finally { cursor?.close() }
     }
 
     private fun getUserName(): String {
@@ -287,20 +315,18 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         val engine = tts ?: return
         val available = engine.voices.orEmpty()
         val femaleHints = listOf("female", "woman", "feminine", "girl")
-        val hindiVoices = available.filter { it.locale.language.equals("hi", true) }
-        val femaleHindi = hindiVoices.firstOrNull { voice ->
+        val language = getAssistantLanguage()
+        val wanted = if (language == "en") "en" else "hi"
+        val languageVoices = available.filter { it.locale.language.equals(wanted, true) }
+        val femaleVoice = languageVoices.filter { voice ->
             femaleHints.any { hint -> voice.name.contains(hint, ignoreCase = true) }
-        }
-        val femaleEnglish = available.firstOrNull { voice ->
-            voice.locale.language.equals("en", true) &&
-                femaleHints.any { hint -> voice.name.contains(hint, ignoreCase = true) }
-        }
-        val selected: Voice? = femaleHindi ?: femaleEnglish ?: hindiVoices.firstOrNull()
+        }.maxByOrNull { it.quality }
+        val selected: Voice? = femaleVoice ?: languageVoices.maxByOrNull { it.quality }
         if (selected != null) {
             engine.voice = selected
             engine.setLanguage(selected.locale)
         } else {
-            engine.language = Locale("hi", "IN")
+            engine.language = if (language == "en") Locale("en", "IN") else Locale("hi", "IN")
         }
     }
 
