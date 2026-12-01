@@ -77,52 +77,47 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
     }
 
     override fun onResults(results: Bundle?) {
-        val phrases = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
-        val phrase = phrases.firstOrNull { it.isNotBlank() }.orEmpty()
-        if (phrase.isBlank()) {
-            speak("मुझे आपकी आवाज़ समझ नहीं आई। कृपया फिर से Start दबाकर साफ़ बोलें।")
+        val phrases = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty().filter { it.isNotBlank() }
+        if (phrases.isEmpty()) {
+            speak("मुझे आपकी आवाज़ समझ नहीं आई। फिर से Start दबाकर बोलें।")
         } else {
-            handlePhrase(phrase)
+            handlePhrases(phrases)
         }
         // One command per tap: never restart recognition automatically.
         android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 7000)
     }
 
-    private fun handlePhrase(raw: String) {
-        val text = raw.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim()
-        // The user explicitly starts this one-shot foreground session by tapping Start.
-        val wakeIndex = listOf(text.indexOf("zenura"), text.indexOf("जेनुरा"))
-            .filter { it >= 0 }.minOrNull()
-        val command = if (wakeIndex != null) {
-            val wakeWord = if (text.indexOf("zenura") == wakeIndex) "zenura" else "जेनुरा"
-            text.substring(wakeIndex + wakeWord.length).trim()
-        } else text
-        if (command.isBlank()) { speak("जी, बताइए किसे कॉल करना है"); return }
-        if (listOf("hang up", "call cut", "कॉल काट", "फोन काट", "कॉल बंद").any { command.contains(it) }) {
-            speak("कॉल काटने का आदेश इस संस्करण में उपलब्ध नहीं है")
+    private fun handlePhrases(phrases: List<String>) {
+        val targets = phrases.mapNotNull { raw ->
+            val text = raw.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim()
+            val wakeIndex = listOf(text.indexOf("zenura"), text.indexOf("जेनुरा")).filter { it >= 0 }.minOrNull()
+            val command = if (wakeIndex != null) {
+                val wakeWord = if (text.indexOf("zenura") == wakeIndex) "zenura" else "जेनुरा"
+                text.substring(wakeIndex + wakeWord.length).trim()
+            } else text
+            if (command.isBlank()) null else extractContactName(command).takeIf { it.isNotBlank() }
+        }.distinct()
+        if (targets.isEmpty()) {
+            speak("जी रोहित, किसे कॉल करना है? नाम के बाद कॉल करो बोलें।")
             return
         }
-        val target = extractContactName(command)
-        if (target.isBlank()) { speak("किसे कॉल करना है, नाम दोबारा बोलें"); return }
-        val matches = findContactNumbers(target)
-        if (matches.isEmpty()) {
-            val userName = getUserName()
-            speak("माफ़ कीजिए $userName, $target नाम का संपर्क नहीं मिला")
+        if (targets.any { listOf("hang up", "call cut", "कॉल काट", "फोन काट", "कॉल बंद").any(it::contains) }) {
+            speak("कॉल काटने का आदेश अभी इस संस्करण में उपलब्ध नहीं है")
             return
         }
-        if (matches.size > 1) {
-            speak("जी ${getUserName()}, इस नाम के कई संपर्क मिले। कृपया पूरा नाम बोलें")
+        val matched = targets.firstNotNullOfOrNull { target ->
+            findContactNumbers(target).takeIf { it.isNotEmpty() }?.let { it }
+        }
+        if (matched == null) {
+            speak("माफ़ कीजिए रोहित, बोला गया नाम आपके संपर्कों में नहीं मिला। संपर्क में नाम जिस तरह लिखा है, उसी तरह बोलकर फिर कोशिश करें।")
             return
         }
-        val userName = getUserName()
-        pendingCallNumber = matches.single()
-        if (readyToSpeak) {
-            speak("ठीक है $userName, $target को कॉल लगा रही हूँ", "zenura-call-confirmation")
-        } else {
-            val number = pendingCallNumber
-            pendingCallNumber = null
-            if (number != null) placeCall(number)
+        if (matched.size > 1) {
+            speak("जी रोहित, इस नाम के कई नंबर मिले। कृपया पूरा नाम बोलें।")
+            return
         }
+        pendingCallNumber = matched.single()
+        speak("ठीक है रोहित, कॉल लगा रही हूँ।", "zenura-call-confirmation")
     }
 
     private fun extractContactName(command: String): String {
@@ -149,7 +144,29 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
     }
 
     private fun normalizeContactText(value: String): String =
-        value.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")
+        transliterateHindi(value.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), ""))
+            .replace("aa", "a").replace("ee", "i").replace("oo", "u")
+
+    private fun transliterateHindi(value: String): String {
+        val map = mapOf(
+            'अ' to "a", 'आ' to "a", 'इ' to "i", 'ई' to "i", 'उ' to "u", 'ऊ' to "u",
+            'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au", 'ा' to "a", 'ि' to "i",
+            'ी' to "i", 'ु' to "u", 'ू' to "u", 'े' to "e", 'ै' to "ai", 'ो' to "o",
+            'ौ' to "au", 'ं' to "n", 'ँ' to "n", '्' to "",
+            'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh", 'च' to "ch", 'छ' to "chh",
+            'ज' to "j", 'झ' to "jh", 'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh",
+            'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n", 'प' to "p",
+            'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m", 'य' to "y", 'र' to "r",
+            'ल' to "l", 'व' to "v", 'श' to "sh", 'ष' to "sh", 'स' to "s", 'ह' to "h"
+        )
+        val out = StringBuilder()
+        value.forEach { ch ->
+            val mapped = map[ch]
+            if (mapped != null) out.append(mapped)
+            else if (ch in 'a'..'z' || ch in '0'..'9') out.append(ch)
+        }
+        return out.toString()
+    }
 
     private fun getUserName(): String {
         return getSharedPreferences("zenura_settings", MODE_PRIVATE)
@@ -184,7 +201,10 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                 val number = cursor.getString(1) ?: continue
                 val normalizedName = normalizeContactText(name)
                 if (normalizedName in terms) exact.add(number)
-                else if (terms.any { term -> term.length >= 3 && normalizedName.contains(term) }) partial.add(number)
+                else if (terms.any { term -> term.length >= 3 &&
+                    (normalizedName.contains(term) || term.contains(normalizedName) ||
+                     editDistance(normalizedName, term) <= if (minOf(normalizedName.length, term.length) >= 7) 2 else 1)
+                }) partial.add(number)
             }
         } catch (_: Exception) {
             return emptyList()
@@ -192,6 +212,19 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             cursor?.close()
         }
         return (if (exact.isNotEmpty()) exact else partial).toList()
+    }
+
+    private fun editDistance(a: String, b: String): Int {
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        var previous = IntArray(b.length + 1) { it }
+        for (i in a.indices) {
+            val current = IntArray(b.length + 1)
+            current[0] = i + 1
+            for (j in b.indices) current[j + 1] = minOf(current[j] + 1, previous[j + 1] + 1, previous[j] + if (a[i] == b[j]) 0 else 1)
+            previous = current
+        }
+        return previous[b.length]
     }
 
     override fun onError(error: Int) {
