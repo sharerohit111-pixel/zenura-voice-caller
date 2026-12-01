@@ -33,7 +33,7 @@ jobs:
       - name: Install Android SDK platform and build tools
         shell: bash
         run: |
-          yes | "$SDKMANAGER" --licenses
+          yes | "$SDKMANAGER" --licenses || true
           "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v4
         with:
