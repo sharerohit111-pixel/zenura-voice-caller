@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
         layout.addView(TextView(this).apply { text = "Assistant आपको किस नाम से बुलाए?" })
         layout.addView(userNameInput)
         status = TextView(this).apply {
-            text = "पहले अनुमतियाँ दें। फिर सुनना शुरू करें।\nListening केवल आपके शुरू करने पर चालू होगी।"
+            text = "पहले अनुमतियाँ दें। फिर सुनना शुरू करें।\nएक बार Start दबाकर सीधे नाम बोलें। एक आदेश के बाद Listening अपने-आप बंद होगी।"
             textSize = 15f
             setPadding(0, 24, 0, 24)
         }
