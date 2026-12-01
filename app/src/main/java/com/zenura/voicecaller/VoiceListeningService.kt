@@ -139,7 +139,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         val key = spokenName.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]"), "")
         return when (key) {
             "mummy", "mommy", "mom", "mother", "मम्मी", "ममी", "माँ", "मां", "माता" ->
-                setOf("mummy", "mommy", "mom", "mother", "maa", "ma", "मम्मी", "ममी", "माँ", "मां", "माता")
+                setOf("mummy", "mammy", "mammi", "mami", "mommy", "mom", "mother", "maa", "मम्मी", "ममी", "माँ", "मां", "माता")
             "sister", "sis", "बहन", "दीदी", "दिदी", "दीदीजी" ->
                 setOf("sister", "sis", "sissy", "didi", "दीदी", "दिदी", "बहन")
             "saumya", "souｍya", "soumy", "सौम्या", "सोम्या", "सौमिया" ->
@@ -216,7 +216,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
      */
     private fun findContactMatch(query: String): Pair<String, String>? {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
-        val terms = contactSearchTerms(query).map(::normalizeContactText).filter { it.length >= 2 }.toSet()
+        val terms = contactSearchTerms(query).map(::normalizeContactText).filter { it.length >= 3 }.toSet()
         if (terms.isEmpty()) return null
 
         data class PhoneRow(
@@ -247,7 +247,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                 val row = PhoneRow(id, name, number, cursor.getInt(3) == 1, cursor.getInt(4))
                 val isExact = normalized in terms
                 val isPartial = terms.any { term ->
-                    normalized.contains(term) ||
+                    (term.length >= 4 && normalized.contains(term)) ||
                         (term.length >= 5 && normalized.length >= 5 &&
                             editDistance(normalized, term) <= if (minOf(normalized.length, term.length) >= 8) 2 else 1)
                 }
