@@ -35,6 +35,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
     private var readyToSpeak = false
     private var listeningStarted = false
     private var pendingCallNumber: String? = null
+    private var pendingChoices: List<Pair<String, String>> = emptyList()
 
     override fun onCreate() {
         super.onCreate()
@@ -65,12 +66,17 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             val language = getAssistantLanguage()
+            // Keep command recognition bilingual even when the reply language is fixed.
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (language == "en") "en-IN" else "hi-IN")
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, if (language == "en") "en-IN" else "hi-IN")
             putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            if (Build.VERSION.SDK_INT >= 34) {
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, arrayListOf("hi-IN", "en-IN"))
+            }
         }
         try { r.startListening(intent) } catch (_: Exception) { stopSelf() }
     }
@@ -78,15 +84,28 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
     override fun onResults(results: Bundle?) {
         val phrases = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty().filter { it.isNotBlank() }
         if (phrases.isEmpty()) {
-            speak("मुझे आपकी आवाज़ समझ नहीं आई। फिर से Start दबाकर बोलें।")
+            speak(if (getAssistantLanguage() == "en") "I didn't catch that. Please tap Start and say the name again." else "मुझे नाम साफ़ सुनाई नहीं दिया। कृपया फिर से बोलें।")
+            android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 3500)
         } else {
             handlePhrases(phrases)
         }
-        // One command per tap: never restart recognition automatically.
-        android.os.Handler(mainLooper).postDelayed({ stopSelf() }, 7000)
     }
 
     private fun handlePhrases(phrases: List<String>) {
+        if (pendingChoices.isNotEmpty()) {
+            val answer = phrases.joinToString(" ").lowercase(Locale.ROOT)
+            val chosen = pendingChoices.firstOrNull { (name, _) ->
+                normalizeContactText(answer).contains(normalizeContactText(name)) ||
+                    answer.contains(name.lowercase(Locale.ROOT))
+            }
+            if (chosen != null) {
+                pendingChoices = emptyList()
+                confirmAndCall(chosen.first, chosen.second)
+            } else {
+                speak(if (getAssistantLanguage() == "en") "Please say one of the contact names I just mentioned." else "कृपया अभी बताए गए नामों में से एक नाम बोलें।", "zenura-clarify")
+            }
+            return
+        }
         val targets = phrases.mapNotNull { raw ->
             val text = raw.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim()
             val wakeIndex = listOf(text.indexOf("zenura"), text.indexOf("जेनुरा")).filter { it >= 0 }.minOrNull()
@@ -104,8 +123,8 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             speak("कॉल काटने का आदेश अभी इस संस्करण में उपलब्ध नहीं है")
             return
         }
-        val matched = targets.firstNotNullOfOrNull { target -> findContactMatch(target) }
-        if (matched == null) {
+        val match = targets.firstNotNullOfOrNull { target -> findContactMatches(target).takeIf { it.isNotEmpty() } }
+        if (match == null) {
             val message = if (getAssistantLanguage() == "en") {
                 "Sorry Rohit, I couldn't find that name in your contacts. Please say the contact name again."
             } else {
@@ -114,8 +133,22 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             speak(message)
             return
         }
-        val (contactName, selectedNumber) = matched
-        pendingCallNumber = selectedNumber
+        if (match.size > 1) {
+            pendingChoices = match.take(3)
+            val names = pendingChoices.joinToString(", ") { it.first }
+            val question = if (getAssistantLanguage() == "en") {
+                "I found more than one matching contact: $names. Which one should I call? Please say the full name."
+            } else {
+                "इस नाम से एक से अधिक संपर्क मिले: $names। आप किसे कॉल करना चाहते हैं? कृपया पूरा नाम बोलें।"
+            }
+            speak(question, "zenura-clarify")
+            return
+        }
+        confirmAndCall(match.first().first, match.first().second)
+    }
+
+    private fun confirmAndCall(contactName: String, number: String) {
+        pendingCallNumber = number
         val userName = getUserName()
         val confirmation = if (getAssistantLanguage() == "en") {
             "Okay $userName, calling $contactName now."
@@ -130,7 +163,8 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         value = value.replace(Regex("(?i)^(please\\s+)?(call|phone|dial)\\s+"), "")
         value = value.replace(Regex("(?i)\\s+(please|call|phone|dial)?\\s*(karo|kar|kar do|laga do|lagao|milao)$"), "")
         value = value.replace(Regex("(?i)\\s+(ko|ko call|ko phone)$"), "")
-        value = value.replace(Regex("(को\\s*)?(कॉल|फोन|डायल)(\\s*(कर|करो|कर दो|लगा दो|लगाओ|मिला दो))?$"), "")
+        value = value.replace(Regex("(\\s*को)?\\s*(कॉल|फोन|डायल)(\\s*(कर|करो|कर दो|लगा दो|लगाओ|मिला दो|लगा|मिला))?$"), "")
+        value = value.replace(Regex("(\\s*को)?\\s*(कॉल|फोन)\\s*(लगा|मिला)\\s*(दो|दोना)?$"), "")
         value = value.replace(Regex("\\s+"), " ").trim()
         return value
     }
@@ -214,10 +248,10 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
      * A person may have several numbers; that must not be mistaken for
      * several people. Prefer the contact's primary mobile number.
      */
-    private fun findContactMatch(query: String): Pair<String, String>? {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+    private fun findContactMatches(query: String): List<Pair<String, String>> {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyList()
         val terms = contactSearchTerms(query).map(::normalizeContactText).filter { it.length >= 3 }.toSet()
-        if (terms.isEmpty()) return null
+        if (terms.isEmpty()) return emptyList()
 
         data class PhoneRow(
             val contactId: String,
@@ -254,20 +288,18 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
                 if (isExact) exactRows.add(row) else if (isPartial) partialRows.add(row)
             }
         } catch (_: Exception) {
-            return null
+            return emptyList()
         } finally {
             cursor?.close()
         }
 
         val candidates = if (exactRows.isNotEmpty()) exactRows else partialRows
-        val byPerson = candidates.groupBy { it.contactId }
-        if (byPerson.size != 1) return null
-        val rows = byPerson.values.first()
-        val chosen = rows.sortedWith(
-            compareByDescending<PhoneRow> { it.isPrimary }
-                .thenByDescending { it.type == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE }
-        ).first()
-        return chosen.name to chosen.number
+        return candidates.groupBy { it.contactId }.values.mapNotNull { rows ->
+            rows.sortedWith(
+                compareByDescending<PhoneRow> { it.isPrimary }
+                    .thenByDescending { it.type == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE }
+            ).firstOrNull()?.let { it.name to it.number }
+        }.take(5)
     }
 
     private fun editDistance(a: String, b: String): Int {
@@ -313,6 +345,9 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
+                    if (utteranceId == "zenura-clarify") {
+                        android.os.Handler(mainLooper).postDelayed({ startRecognition() }, 250)
+                    }
                     if (utteranceId == "zenura-call-confirmation") {
                         val number = pendingCallNumber
                         pendingCallNumber = null
