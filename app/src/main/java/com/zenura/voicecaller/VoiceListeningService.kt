@@ -116,7 +116,7 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
             if (command.isBlank()) null else extractContactName(command).takeIf { it.isNotBlank() }
         }.distinct()
         if (targets.isEmpty()) {
-            speak("जी रोहित, किसे कॉल करना है? नाम के बाद कॉल करो बोलें।")
+            speak(if (getAssistantLanguage() == "en") "Whom should I call? Please say the contact name." else "जी रोहित, किसे कॉल करना है? कृपया संपर्क का नाम बोलें।", "zenura-clarify")
             return
         }
         if (targets.any { listOf("hang up", "call cut", "कॉल काट", "फोन काट", "कॉल बंद").any(it::contains) }) {
@@ -126,11 +126,11 @@ class VoiceListeningService : Service(), RecognitionListener, TextToSpeech.OnIni
         val match = targets.firstNotNullOfOrNull { target -> findContactMatches(target).takeIf { it.isNotEmpty() } }
         if (match == null) {
             val message = if (getAssistantLanguage() == "en") {
-                "Sorry Rohit, I couldn't find that name in your contacts. Please say the contact name again."
+                "Sorry Rohit, I couldn't match that name. Please say the contact name again, slowly."
             } else {
-                "माफ़ कीजिए रोहित, बोला गया नाम आपके संपर्कों में नहीं मिला। कृपया नाम दोबारा बोलें।"
+                "माफ़ कीजिए रोहित, नाम साफ़ समझ नहीं आया। कृपया संपर्क का नाम एक बार धीरे से बोलें।"
             }
-            speak(message)
+            speak(message, "zenura-clarify")
             return
         }
         if (match.size > 1) {
